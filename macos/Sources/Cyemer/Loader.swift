@@ -64,18 +64,24 @@ final class Loader: ObservableObject {
     private var timer: Timer?
     private var tickQueued = false
     private var readStarted: Date?
-    private let quitLock = NSLock()
-    private var quitting = false
 
     // Owned by the work queue. The work queue never waits on the main thread,
-    // so quitting (which waits on the work queue) can never deadlock.
+    // so nothing on the main thread can deadlock against it.
     /// The instance the app manages. Decided once on the work queue and then
     /// only changed by the picker, so a slow check can never pick a second one.
     private var chosenID: String?
     private var known: [Instance] = []
     private var wantLoad: Bool
     private var launchBusy = false
-    private var written: [URL: String] = [:]
+    /// What this app last wrote to each list, kept across launches so a list
+    /// emptied while the app was closed (SelfDestruct) is noticed on next open
+    /// instead of being armed again.
+    private var written: [URL: String] = [:] {
+        didSet {
+            let plain = Dictionary(uniqueKeysWithValues: written.map { ($0.key.path, $0.value) })
+            UserDefaults.standard.set(plain, forKey: "written")
+        }
+    }
     private var scanned: [String: Bool] = [:]
     private var liveJarKey = ""
     private var liveJarIsCyemer = false
@@ -94,6 +100,8 @@ final class Loader: ObservableObject {
         loadEnabled = defaults.bool(forKey: "load")
         wantLoad = defaults.bool(forKey: "load")
         autoLaunch = defaults.bool(forKey: "autoLaunch")
+        let savedLists = (defaults.dictionary(forKey: "written") as? [String: String]) ?? [:]
+        written = Dictionary(uniqueKeysWithValues: savedLists.map { (URL(fileURLWithPath: $0.key), $0.value) })
     }
 
     func start() {
@@ -103,20 +111,11 @@ final class Loader: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in self?.refresh() }
     }
 
-    /// Quitting the app turns loading off: the next launch without the app is plain.
-    /// A game already running keeps Cyemer; nothing can take it out of a running game.
-    /// Done right here rather than on the work queue, which may be stuck
-    /// waiting on a macOS permission prompt; the lists live in ~/Library,
-    /// which needs no permission.
+    /// Quitting leaves loading as it is: the list stays armed while "Load
+    /// Cyemer" is on, so launching from Prism loads Cyemer with this app
+    /// closed. Only the switch (or SelfDestruct) turns it off.
     func shutdown() {
         timer?.invalidate()
-        quitLock.lock()
-        quitting = true
-        quitLock.unlock()
-        let lists = (try? FileManager.default.contentsOfDirectory(at: Paths.lists, includingPropertiesForKeys: nil)) ?? []
-        for list in lists where list.pathExtension == "txt" {
-            try? "".write(to: list, atomically: true, encoding: .utf8)
-        }
     }
 
     func refresh() {
@@ -309,10 +308,6 @@ final class Loader: ObservableObject {
     /// The chosen instance's list names the jar while loading is on; every
     /// other list is empty, so no other instance ever loads Cyemer.
     private func writeLoadLists() {
-        quitLock.lock()
-        let stop = quitting
-        quitLock.unlock()
-        if stop { return }
         let fm = FileManager.default
         try? fm.createDirectory(at: Paths.lists, withIntermediateDirectories: true)
         var lists = Set((try? fm.contentsOfDirectory(at: Paths.lists, includingPropertiesForKeys: nil)) ?? [])

@@ -49,7 +49,7 @@ struct ContentView: View {
             }
             actions
             Divider()
-            Text("Cyemer loads into Minecraft while this app is open. Quitting it turns loading off for the next launch; a game already running keeps Cyemer until it closes. New builds from gradlew build load in-game through HotReload.")
+            Text("This app doesn't need to stay open. While the switch is on, launching the instance from Prism loads Cyemer. Turning it off makes the next launch plain; a game already running keeps Cyemer until it closes. New builds from gradlew build load in-game through HotReload.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -79,7 +79,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Load Cyemer into Minecraft")
                     .font(.headline)
-                Text(loader.loadEnabled ? "The next launch of the instance loads Cyemer." : "The next launch is plain Minecraft.")
+                Text(loader.loadEnabled ? "Every launch of the instance loads Cyemer, from Prism or from here." : "Launches are plain Minecraft.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
