@@ -10,7 +10,10 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 OUT="$HERE/build"
 APP="$OUT/$APP_NAME.app"
-INSTALL_DIR="$HOME/Applications"
+# /Applications, not ~/Applications: Spotlight (and with it the app launcher)
+# may not index the home folder, so an app there never shows up to open.
+INSTALL_DIR="/Applications"
+[[ -w "$INSTALL_DIR" ]] || INSTALL_DIR="$HOME/Applications"
 
 if [[ "${1:-}" != "--no-jar" ]]; then
     echo "==> gradlew build"
@@ -86,6 +89,13 @@ if pgrep -xq "$APP_NAME"; then
 fi
 rm -rf "$INSTALL_DIR/$APP_NAME.app"
 ditto "$APP" "$INSTALL_DIR/$APP_NAME.app"
+# An older copy elsewhere would show up twice in the launcher.
+for old in "/Applications/$APP_NAME.app" "$HOME/Applications/$APP_NAME.app"; do
+    [[ "$old" != "$INSTALL_DIR/$APP_NAME.app" && -d "$old" ]] && rm -rf "$old"
+done
+# Tell Launch Services and Spotlight about it now rather than whenever they next look.
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$INSTALL_DIR/$APP_NAME.app" >/dev/null 2>&1 || true
+mdimport "$INSTALL_DIR/$APP_NAME.app" >/dev/null 2>&1 || true
 
 echo ""
 echo "Installed $INSTALL_DIR/$APP_NAME.app (jar: $(basename "$JAR"))"
