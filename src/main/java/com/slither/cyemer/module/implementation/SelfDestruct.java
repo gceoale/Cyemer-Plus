@@ -78,7 +78,20 @@ public class SelfDestruct extends Module {
             if (this.replaceJar.isEnabled()) {
                 File currentJarFile = JarUpdater.getCurrentJarFile();
                 if (currentJarFile != null && currentJarFile.exists()) {
-                    DirectByteOverwriter.overwriteWithBytes(this.replacementUrl.getValue(), currentJarFile);
+                    // Loaded by the Cyemer app, which starts the game with
+                    // -Dfabric.addMods=@<list>, not from a mods folder: there is no
+                    // mods-folder jar to replace. Emptying that list makes the next
+                    // launch plain Minecraft, and the app shows loading as off.
+                    String addMods = System.getProperty("fabric.addMods");
+                    File loadList = addMods != null && addMods.startsWith("@") ? new File(addMods.substring(1)) : null;
+                    if (loadList != null && loadList.isFile()) {
+                        try {
+                            java.nio.file.Files.writeString(loadList.toPath(), "");
+                        } catch (java.io.IOException ignored) {
+                        }
+                    } else {
+                        DirectByteOverwriter.overwriteWithBytes(this.replacementUrl.getValue(), currentJarFile);
+                    }
                 }
             }
 

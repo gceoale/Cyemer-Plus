@@ -8,3 +8,7 @@ out/
 run/
 .fabric/
 local.properties
+
+# Cyemer macOS app build output
+macos/.build/
+macos/build/

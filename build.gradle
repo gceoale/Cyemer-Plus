@@ -55,58 +55,51 @@ java {
 	targetCompatibility = JavaVersion.VERSION_21
 }
 
-// Drops the remapped jar straight into a local Minecraft instance after every
-// build. The destination is machine-specific, so it is read from local.properties
-// (gitignored) or the CYEMER_MODS_DIR env var rather than being committed:
-//
-//   cyemerModsDir=/path/to/instances/<instance>/minecraft/mods
-//
-// With neither set, or a path that does not exist, the task logs and skips so a
-// plain `gradlew build` still works anywhere.
+// Installs the remapped jar where the Cyemer macOS app loads it from after
+// every build: ~/Library/Cyemer/cyemer.jar. The app passes that jar to Fabric
+// at launch, so it never goes in a mods folder, and HotReload loads each new
+// build into a running game. Override the path with the CYEMER_JAR env var or
+// `cyemerJar=` in local.properties (gitignored). Off macOS, with neither set,
+// the task logs and skips so a plain `gradlew build` still works anywhere.
 def cyemerLocalProps = new Properties()
 def cyemerLocalPropsFile = rootProject.file('local.properties')
 if (cyemerLocalPropsFile.exists()) {
 	cyemerLocalPropsFile.withInputStream { cyemerLocalProps.load(it) }
 }
-def cyemerModsDir = System.getenv('CYEMER_MODS_DIR') ?: cyemerLocalProps.getProperty('cyemerModsDir')
+def cyemerJarPath = System.getenv('CYEMER_JAR') ?: cyemerLocalProps.getProperty('cyemerJar')
+if (!cyemerJarPath?.trim() && System.getProperty('os.name').toLowerCase().contains('mac')) {
+	cyemerJarPath = "${System.getProperty('user.home')}/Library/Cyemer/cyemer.jar"
+}
+def legacyModsDir = System.getenv('CYEMER_MODS_DIR') ?: cyemerLocalProps.getProperty('cyemerModsDir')
 
 tasks.register('installMod') {
-	description = 'Copies the remapped jar into the local Minecraft mods folder.'
+	description = 'Installs the remapped jar where the Cyemer app loads it from.'
 	group = 'build'
 	dependsOn tasks.named('remapJar')
 
 	doLast {
-		if (!cyemerModsDir?.trim()) {
-			logger.lifecycle('installMod: cyemerModsDir not set in local.properties, skipping.')
-			return
+		if (legacyModsDir?.trim()) {
+			// A jar in the mods folder and the app's jar would both load, and
+			// Fabric refuses to start with two copies of one mod.
+			logger.warn("installMod: cyemerModsDir is set but no longer used. Cyemer loads through the Cyemer app; remove it from local.properties.")
 		}
-
-		def destDir = file(cyemerModsDir)
-		if (!destDir.isDirectory()) {
-			logger.lifecycle("installMod: ${destDir} does not exist, skipping.")
+		if (!cyemerJarPath?.trim()) {
+			logger.lifecycle('installMod: no cyemerJar set, skipping.')
 			return
 		}
 
 		def jar = tasks.named('remapJar').get().archiveFile.get().asFile
-
-		// Fabric refuses to launch with two jars declaring the same mod id, so
-		// flag any other cyemer jar sitting in the same folder under a different
-		// name instead of quietly creating that conflict.
-		destDir.listFiles()?.each { existing ->
-			if (existing.name != jar.name && existing.name ==~ /(?i)^cyemer.*\.jar$/) {
-				logger.warn("installMod: WARNING ${existing.name} is also present - two jars with the same mod id will fail to launch. Remove it.")
-			}
-		}
+		def dest = file(cyemerJarPath)
+		dest.parentFile.mkdirs()
 
 		// Written beside it under a hidden name, then renamed over it in one
 		// step: a running game (and HotReload watching the file) only ever
 		// sees the old jar or the whole new one, never a half-written one.
-		def dest = new File(destDir, jar.name)
-		def part = new File(destDir, ".${jar.name}.part")
+		def part = new File(dest.parentFile, ".${dest.name}.part")
 		java.nio.file.Files.copy(jar.toPath(), part.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
 		java.nio.file.Files.move(part.toPath(), dest.toPath(),
 			java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
-		logger.lifecycle("installMod: ${jar.name} -> ${destDir} (HotReload loads it in-game if it is on; otherwise restart Minecraft)")
+		logger.lifecycle("installMod: ${jar.name} -> ${dest} (HotReload loads it in-game if it is on; otherwise restart Minecraft)")
 	}
 }
 
