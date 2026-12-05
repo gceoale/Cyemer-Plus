@@ -67,10 +67,13 @@ public class Module {
     public void onMs() {
     }
 
+    /**
+     * Flips the module. Keybinds only call this with no screen open (see
+     * MinecraftClientMixin); modules call it to switch themselves off, which
+     * must work whatever screen is up, or a finished macro would start over.
+     */
     public void toggle() {
-        if (this.mc.field_1755 == null) {
-            this.setEnabled(!this.isEnabled());
-        }
+        this.setEnabled(!this.isEnabled());
     }
 
     public void forceToggle() {

@@ -6,6 +6,7 @@ import com.slither.cyemer.module.BooleanSetting;
 import com.slither.cyemer.module.Category;
 import com.slither.cyemer.module.Module;
 import com.slither.cyemer.module.SliderSetting;
+import com.slither.cyemer.util.PhysicalKeys;
 import com.slither.cyemer.util.RotationManager;
 import java.util.HashSet;
 import java.util.Set;
@@ -69,6 +70,7 @@ public class PearlChaser extends Module {
     private long reactAtMs = 0L;
     private int originalSlot = -1;
     private int phaseTicks = 0;
+    private boolean pressedUse = false;
 
     public PearlChaser() {
         super("PearlChaser", "Throws a pearl to land where an enemy's escape pearl will.", Category.COMBAT);
@@ -180,6 +182,7 @@ public class PearlChaser extends Module {
                     return;
                 }
                 this.mc.field_1690.field_1904.method_23481(true);
+                this.pressedUse = true;
                 if (this.mc.field_1690.field_1904 instanceof KeyBindingAccessor accessor) {
                     accessor.setTimesPressed(accessor.getTimesPressed() + 1);
                 }
@@ -225,9 +228,13 @@ public class PearlChaser extends Module {
     }
 
     private void abort() {
-        if (this.mc.field_1690 != null) {
-            this.mc.field_1690.field_1904.method_23481(false);
+        // Only let go of right click if we pressed it, and even then not if the
+        // player is holding it: dropping it would lower their shield or stop
+        // them eating.
+        if (this.pressedUse && this.mc.field_1690 != null) {
+            PhysicalKeys.release(this.mc.field_1690.field_1904);
         }
+        this.pressedUse = false;
         if (this.swapBack.isEnabled() && this.originalSlot != -1 && this.mc.field_1724 != null) {
             this.mc.field_1724.method_31548().method_61496(this.originalSlot);
         }

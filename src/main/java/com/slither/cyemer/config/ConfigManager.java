@@ -22,10 +22,12 @@ import com.slither.cyemer.theme.ThemeManager;
 import java.awt.Color;
 import java.io.File;
 import java.io.FileReader;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -36,6 +38,8 @@ import java.util.stream.Collectors;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.fabricmc.loader.api.FabricLoader;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 @Environment(EnvType.CLIENT)
 public class ConfigManager {
@@ -43,6 +47,9 @@ public class ConfigManager {
     private final Gson gson = new GsonBuilder().setPrettyPrinting().create();
     private final File configsDir;
     private Map<String, ConfigManager.PanelPosition> panelPositions = new HashMap<>();
+    private static final Logger LOG = LoggerFactory.getLogger("Cyemer");
+    /** The JSON last written for each config, so autosave only writes when something changed. */
+    private final Map<String, String> lastWritten = new HashMap<>();
     private static final ConfigManager INSTANCE = new ConfigManager();
 
     public static ConfigManager getInstance() {
@@ -65,16 +72,61 @@ public class ConfigManager {
             }
         } else {
             try {
-                try (FileReader reader = new FileReader(configFile)) {
-                    ConfigManager.ConfigData data = (ConfigManager.ConfigData)this.gson.fromJson(reader, ConfigManager.ConfigData.class);
-                    if (data != null) {
-                        this.applyConfig(data);
-                        this.panelPositions = (Map<String, ConfigManager.PanelPosition>)(data.panelPositions != null ? data.panelPositions : new HashMap<>());
-                        return;
-                    }
+                ConfigManager.ConfigData data;
+                try (FileReader reader = new FileReader(configFile, StandardCharsets.UTF_8)) {
+                    data = (ConfigManager.ConfigData)this.gson.fromJson(reader, ConfigManager.ConfigData.class);
                 }
-            } catch (Exception var8) {
+                if (data != null) {
+                    this.applyConfig(data);
+                    this.panelPositions = (Map<String, ConfigManager.PanelPosition>)(data.panelPositions != null ? data.panelPositions : new HashMap<>());
+                }
+            } catch (Exception e) {
+                // Unreadable. Keep it aside: the next save would otherwise write
+                // the defaults straight over everything the user had set.
+                File backup = new File(this.configsDir, name + ".broken-" + System.currentTimeMillis() + ".json");
+                LOG.error("Cyemer config " + configFile + " could not be read, kept as " + backup.getName(), e);
+                try {
+                    Files.move(configFile.toPath(), backup.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                } catch (IOException ignored) {
+                }
             }
+        }
+    }
+
+    /**
+     * Saves the config if anything in it changed since it was last written.
+     * Called every 10 seconds from the tick, so settings survive a crash, a
+     * force quit or Prism's Kill button, which skip the save on exit.
+     */
+    public synchronized void autosave(String name) {
+        try {
+            String json = this.gson.toJson(this.snapshot(null, null));
+            if (!json.equals(this.lastWritten.get(name))) {
+                this.write(new File(this.configsDir, name + ".json"), name, json);
+            }
+        } catch (Throwable t) {
+            LOG.error("Cyemer config autosave failed", t);
+        }
+    }
+
+    /** Writes to a temporary file and renames it over the config, so a crash mid-write never leaves half a file. */
+    private synchronized boolean write(File configFile, String name, String json) {
+        Path target = configFile.toPath();
+        Path tmp = target.resolveSibling(configFile.getName() + ".tmp");
+        try {
+            Files.writeString(tmp, json, StandardCharsets.UTF_8);
+            try {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+            if (name != null) {
+                this.lastWritten.put(name, json);
+            }
+            return true;
+        } catch (IOException e) {
+            LOG.error("Cyemer config " + configFile + " could not be saved", e);
+            return false;
         }
     }
 
@@ -93,16 +145,7 @@ public class ConfigManager {
                             Map<String, ConfigManager.ModuleData> moduleLookup = this.buildModuleLookup(data.modules);
                             ConfigManager.ModuleData moduleData = this.resolveModuleData(data.modules, moduleLookup, module.getName());
                             if (moduleData != null) {
-                                module.setEnabled(moduleData.enabled);
-                                module.setKeyCode(moduleData.keyCode);
-                                if (moduleData.settings == null) {
-                                    return;
-                                }
-
-                                for (Setting setting : module.getSettings()) {
-                                    this.loadSetting(moduleData.settings, setting);
-                                }
-
+                                this.applyModule(module, moduleData);
                                 return;
                             }
                         }
@@ -113,66 +156,16 @@ public class ConfigManager {
         }
     }
 
-    public void save(String name, List<Panel> panels) {
-        File configFile = new File(this.configsDir, name + ".json");
-        ConfigManager.ConfigData data = new ConfigManager.ConfigData();
-        data.theme = ThemeManager.getInstance().getCurrentTheme().name;
-        data.hudElements = new HashMap<>();
-        if (Cyemer.INSTANCE != null && Cyemer.INSTANCE.getHudManager() != null) {
-            for (HUDElement element : Cyemer.INSTANCE.getHudManager().getElements()) {
-                ConfigManager.HUDElementData elementData = new ConfigManager.HUDElementData(element.getX(), element.getY(), element.isEnabled());
-                elementData.settings = new JsonObject();
-                List<Setting> settings = element.getSettings();
-                if (settings != null) {
-                    for (Setting setting : settings) {
-                        this.saveSetting(elementData.settings, setting);
-                    }
-                }
-
-                data.hudElements.put(element.getName(), elementData);
-            }
-        }
-
-        data.modules = new HashMap<>();
-
-        for (Module module : Cyemer.INSTANCE.getModuleManager().getModules()) {
-            if (!"Booster".equalsIgnoreCase(module.getName())) {
-                ConfigManager.ModuleData moduleData = new ConfigManager.ModuleData();
-                moduleData.enabled = module.isEnabledRaw();
-                moduleData.keyCode = module.getKeyCode();
-                moduleData.settings = new JsonObject();
-
-                for (Setting setting : module.getSettings()) {
-                    this.saveSetting(moduleData.settings, setting);
-                }
-
-                data.modules.put(module.getName(), moduleData);
-            }
-        }
-
-        if (panels != null) {
-            data.panelPositions = new HashMap<>();
-
-            for (Panel var18 : panels) {
-                ;
-            }
-        } else {
-            data.panelPositions = this.panelPositions;
-        }
-
-        data.cameraX = ClickGUI.cameraX;
-        data.cameraY = ClickGUI.cameraY;
-        data.zoom = ClickGUI.zoom;
-        this.panelPositions = data.panelPositions;
-
-        try (FileWriter writer = new FileWriter(configFile)) {
-            this.gson.toJson(data, writer);
-        } catch (IOException var13) {
-        }
+    public synchronized void save(String name, List<Panel> panels) {
+        this.save(name, panels, null);
     }
 
-    public void save(String name, List<Panel> panels, FriendlistPanel friendlistPanel) {
-        File configFile = new File(this.configsDir, name + ".json");
+    public synchronized void save(String name, List<Panel> panels, FriendlistPanel friendlistPanel) {
+        ConfigManager.ConfigData data = this.snapshot(panels, friendlistPanel);
+        this.write(new File(this.configsDir, name + ".json"), name, this.gson.toJson(data));
+    }
+
+    private ConfigManager.ConfigData snapshot(List<Panel> panels, FriendlistPanel friendlistPanel) {
         ConfigManager.ConfigData data = new ConfigManager.ConfigData();
         data.theme = ThemeManager.getInstance().getCurrentTheme().name;
         data.hudElements = new HashMap<>();
@@ -226,11 +219,7 @@ public class ConfigManager {
         data.cameraY = ClickGUI.cameraY;
         data.zoom = ClickGUI.zoom;
         this.panelPositions = data.panelPositions;
-
-        try (FileWriter writer = new FileWriter(configFile)) {
-            this.gson.toJson(data, writer);
-        } catch (IOException var14) {
-        }
+        return data;
     }
 
     private void saveSetting(JsonObject jsonObject, Setting setting) {
@@ -271,6 +260,26 @@ public class ConfigManager {
         }
     }
 
+    /**
+     * Settings first, then the key, then on or off: a module switched on reads
+     * its settings in onEnable, so it must see the saved ones, not defaults.
+     * One module failing to load must not stop the rest from loading, or the
+     * next save would write their defaults over the config.
+     */
+    private void applyModule(Module module, ConfigManager.ModuleData moduleData) {
+        try {
+            if (moduleData.settings != null) {
+                for (Setting setting : module.getSettings()) {
+                    this.loadSetting(moduleData.settings, setting);
+                }
+            }
+            module.setKeyCode(moduleData.keyCode);
+            module.setEnabled(moduleData.enabled);
+        } catch (Throwable t) {
+            LOG.error("Cyemer module " + module.getName() + " failed to load its config", t);
+        }
+    }
+
     private void applyConfig(ConfigManager.ConfigData data) {
         if (data.theme != null) {
             ThemeManager.getInstance().setCurrentTheme(data.theme);
@@ -292,17 +301,21 @@ public class ConfigManager {
             for (Entry<String, ConfigManager.HUDElementData> entry : data.hudElements.entrySet()) {
                 HUDElement element = Cyemer.INSTANCE.getHudManager().getElement(entry.getKey());
                 if (element != null) {
-                    ConfigManager.HUDElementData elementData = entry.getValue();
-                    element.setX(elementData.x);
-                    element.setY(elementData.y);
-                    element.setEnabled(elementData.enabled);
-                    if (elementData.settings != null) {
-                        List<Setting> settings = element.getSettings();
-                        if (settings != null) {
-                            for (Setting setting : settings) {
-                                this.loadSetting(elementData.settings, setting);
+                    try {
+                        ConfigManager.HUDElementData elementData = entry.getValue();
+                        element.setX(elementData.x);
+                        element.setY(elementData.y);
+                        element.setEnabled(elementData.enabled);
+                        if (elementData.settings != null) {
+                            List<Setting> settings = element.getSettings();
+                            if (settings != null) {
+                                for (Setting setting : settings) {
+                                    this.loadSetting(elementData.settings, setting);
+                                }
                             }
                         }
+                    } catch (Throwable t) {
+                        LOG.error("Cyemer HUD element " + entry.getKey() + " failed to load its config", t);
                     }
                 }
             }
@@ -315,13 +328,7 @@ public class ConfigManager {
                 if (!"Booster".equalsIgnoreCase(module.getName())) {
                     ConfigManager.ModuleData moduleData = this.resolveModuleData(data.modules, moduleLookup, module.getName());
                     if (moduleData != null) {
-                        module.setEnabled(moduleData.enabled);
-                        module.setKeyCode(moduleData.keyCode);
-                        if (moduleData.settings != null) {
-                            for (Setting setting : module.getSettings()) {
-                                this.loadSetting(moduleData.settings, setting);
-                            }
-                        }
+                        this.applyModule(module, moduleData);
                     }
                 }
             }
@@ -439,9 +446,7 @@ public class ConfigManager {
             } else {
                 File configFile = new File(this.configsDir, safeName + ".json");
 
-                try (FileWriter writer = new FileWriter(configFile)) {
-                    this.gson.toJson(parsed, writer);
-                } catch (IOException var13) {
+                if (!this.write(configFile, safeName, this.gson.toJson(parsed))) {
                     return false;
                 }
 

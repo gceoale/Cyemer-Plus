@@ -398,6 +398,13 @@ public class ClickGUI extends class_437 {
         super.method_25419();
     }
 
+    /** True while a text box has focus or a module or the friend key is waiting for a key to bind. */
+    public boolean isTyping() {
+        return this.searchFocused || this.addFriendFocused || this.friendSearchFocused
+            || FriendKeybindManager.getInstance().isBinding()
+            || Cyemer.getInstance().getModuleManager().getModules().stream().anyMatch(Module::isBinding);
+    }
+
     public boolean method_25421() {
         return false;
     }

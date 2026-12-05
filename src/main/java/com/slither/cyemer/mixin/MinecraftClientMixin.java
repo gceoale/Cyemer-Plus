@@ -13,7 +13,6 @@ import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.minecraft.class_1041;
 import net.minecraft.class_310;
-import net.minecraft.class_408;
 import net.minecraft.class_437;
 import net.minecraft.class_746;
 import org.jetbrains.annotations.Nullable;
@@ -54,55 +53,93 @@ public abstract class MinecraftClientMixin {
                 }
 
                 Cyemer.getInstance().getModuleManager().onTick();
-                boolean allowKeybinds = client.field_1755 == null || this.shouldHandleKeybindsInScreen(client.field_1755);
-                if (allowKeybinds) {
-                    for (Module module : Cyemer.getInstance().getModuleManager().getModules()) {
-                        int key = module.getKeyCode();
-                        // An unbound ClickGUI still opens on Right Shift, so it can never be
-                        // locked out. 0 is not a real GLFW key: it is what a config entry with
-                        // no saved key loads as, and counts as unbound too.
-                        if ((key == -1 || key == 0) && "ClickGUI".equalsIgnoreCase(module.getName())) {
-                            key = 344;
-                        }
-
-                        if (key != -1) {
-                            boolean isPressed;
-                            if (key < 0) {
-                                int button = key + 100;
-                                isPressed = GLFW.glfwGetMouseButton(client.method_22683().method_4490(), button) == 1;
-                            } else {
-                                isPressed = GLFW.glfwGetKey(client.method_22683().method_4490(), key) == 1;
-                            }
-
-                            if (isPressed && !this.wasPressedMap.getOrDefault(key, false)) {
-                                module.toggle();
-                            }
-
-                            this.wasPressedMap.put(key, isPressed);
-                        }
-                    }
-
-                    int friendKey = FriendKeybindManager.getInstance().getKeyCode();
-                    if (friendKey != -1) {
-                        boolean friendKeyPressed;
-                        if (friendKey < 0) {
-                            int button = friendKey + 100;
-                            friendKeyPressed = GLFW.glfwGetMouseButton(client.method_22683().method_4490(), button) == 1;
-                        } else {
-                            friendKeyPressed = GLFW.glfwGetKey(client.method_22683().method_4490(), friendKey) == 1;
-                        }
-
-                        if (friendKeyPressed && !this.wasPressedMap.getOrDefault(friendKey, false)) {
-                            FriendHelper.toggleTargetedPlayer();
-                        }
-
-                        this.wasPressedMap.put(friendKey, friendKeyPressed);
-                    }
-                } else if (!this.wasPressedMap.isEmpty()) {
-                    this.wasPressedMap.clear();
-                }
+                this.handleKeybinds(client);
             }
         }
+    }
+
+    /**
+     * Module and friend keybinds. They toggle only with no screen open, so
+     * typing in chat, on a sign, in an anvil or in a Cyemer search box never
+     * flips a module. Inside a Cyemer GUI the ClickGUI key closes it again.
+     * Every bound key is read once per tick and every module bound to a key
+     * that just went down toggles, so two modules can share a key. Key states
+     * are tracked even while a screen is open, so a key still held as the
+     * screen closes does not count as a fresh press.
+     */
+    @Unique
+    private void handleKeybinds(class_310 client) {
+        long window = client.method_22683().method_4490();
+        Map<Integer, Boolean> now = new HashMap<>();
+        Module clickGui = null;
+        int clickGuiKey = -1;
+        for (Module module : Cyemer.getInstance().getModuleManager().getModules()) {
+            int key = module.getKeyCode();
+            // An unbound ClickGUI still opens on Right Shift, so it can never be
+            // locked out. 0 is not a real GLFW key: it is what a config entry with
+            // no saved key loads as, and counts as unbound too.
+            if ((key == -1 || key == 0) && "ClickGUI".equalsIgnoreCase(module.getName())) {
+                key = 344;
+            }
+            if ("ClickGUI".equalsIgnoreCase(module.getName())) {
+                clickGui = module;
+                clickGuiKey = key;
+            }
+            if (key != -1 && key != 0 && !now.containsKey(key)) {
+                now.put(key, isDown(window, key));
+            }
+        }
+        int friendKey = FriendKeybindManager.getInstance().getKeyCode();
+        if (friendKey != -1 && friendKey != 0 && !now.containsKey(friendKey)) {
+            now.put(friendKey, isDown(window, friendKey));
+        }
+
+        Map<Integer, Boolean> before = this.wasPressedMap;
+        this.wasPressedMap = now;
+        java.util.Set<Integer> pressed = new java.util.HashSet<>();
+        for (Map.Entry<Integer, Boolean> e : now.entrySet()) {
+            if (e.getValue() && !before.getOrDefault(e.getKey(), false)) {
+                pressed.add(e.getKey());
+            }
+        }
+        if (pressed.isEmpty()) {
+            return;
+        }
+
+        class_437 screen = client.field_1755;
+        if (screen == null) {
+            for (Module module : Cyemer.getInstance().getModuleManager().getModules()) {
+                int key = module == clickGui ? clickGuiKey : module.getKeyCode();
+                if (pressed.contains(key)) {
+                    module.toggle();
+                }
+            }
+            if (pressed.contains(friendKey)) {
+                FriendHelper.toggleTargetedPlayer();
+            }
+        } else if (clickGui != null && pressed.contains(clickGuiKey) && this.isIdleCyemerGui(screen)) {
+            screen.method_25419();
+        }
+    }
+
+    @Unique
+    private static boolean isDown(long window, int key) {
+        if (key < 0) {
+            return GLFW.glfwGetMouseButton(window, key + 100) == 1;
+        }
+        return GLFW.glfwGetKey(window, key) == 1;
+    }
+
+    /** A Cyemer GUI that is not waiting on typed text or a key to bind. */
+    @Unique
+    private boolean isIdleCyemerGui(class_437 screen) {
+        if (screen instanceof com.slither.cyemer.gui.new_ui.ClickGUI gui) {
+            return !gui.isTyping();
+        }
+        if (screen instanceof com.slither.cyemer.gui.new_ui.old.LegacyClickGUI) {
+            return Cyemer.getInstance().getModuleManager().getModules().stream().noneMatch(Module::isBinding);
+        }
+        return false;
     }
 
     @Inject(
@@ -120,11 +157,6 @@ public abstract class MinecraftClientMixin {
                 Cyemer.getInstance().getModuleManager().onTickPost();
             }
         }
-    }
-
-    @Unique
-    private boolean shouldHandleKeybindsInScreen(class_437 screen) {
-        return !(screen instanceof class_408);
     }
 
     @Inject(

@@ -1,5 +1,6 @@
 package com.slither.cyemer.module.implementation.combat;
 
+import com.slither.cyemer.util.PhysicalKeys;
 import com.slither.cyemer.mixin.MinecraftClientAccessor;
 import com.slither.cyemer.module.BooleanSetting;
 import com.slither.cyemer.module.Category;
@@ -120,8 +121,21 @@ public class InstaCart extends Module {
         }
     }
 
+    /** Turned off halfway through: let go of right click and put the slot back, as finishing would. */
+    @Override
+    public void onDisable() {
+        if (this.stage != 0) {
+            PhysicalKeys.release(this.mc.field_1690.field_1904);
+            if (this.swapBack.isEnabled() && this.originalSlot != -1 && this.mc.field_1724 != null) {
+                this.mc.field_1724.method_31548().method_61496(this.originalSlot);
+            }
+            this.originalSlot = -1;
+            this.stage = 0;
+        }
+    }
+
     private void finish() {
-        this.mc.field_1690.field_1904.method_23481(false);
+        PhysicalKeys.release(this.mc.field_1690.field_1904);
         if (this.swapBack.isEnabled() && this.originalSlot != -1 && this.mc.field_1724.method_31548().method_67532() != this.originalSlot) {
             this.mc.field_1724.method_31548().method_61496(this.originalSlot);
         }

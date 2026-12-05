@@ -7,7 +7,7 @@ import com.slither.cyemer.module.Module;
 import com.slither.cyemer.module.SliderSetting;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
-import net.minecraft.class_1297;
+import net.minecraft.class_1268;
 import net.minecraft.class_1511;
 import net.minecraft.class_1799;
 import net.minecraft.class_1802;
@@ -26,14 +26,14 @@ public class AutoCrystal extends Module {
     private final BooleanSetting blockOnShield = new BooleanSetting("Block On Shield", true);
     private final BooleanSetting swapBackToSword = new BooleanSetting("Swap Back to Sword", true);
     private final BooleanSetting swapBackToTotem = new BooleanSetting("Swap Back to Totem", true);
-    private final BooleanSetting debugGates = new BooleanSetting("Debug Gates", false);
     private long lastActionTime = 0L;
-    private long lastDebugAt = 0L;
-    private boolean dbgLoopEntered = false;
-    private boolean dbgSwapFired = false;
-    private boolean dbgPlaceFired = false;
-    private boolean dbgBreakFired = false;
     private int lastRestoreSlot = -1;
+    /** When the sword or totem in lastRestoreSlot was last seen in hand. */
+    private long lastRestoreSeenAt = 0L;
+    /** Slot to go back to after the next placement, or -1 to stay on the crystal. */
+    private int restoreTo = -1;
+    /** A sword or totem held this long ago or less still counts as what to go back to. */
+    private static final long RESTORE_MEMORY_MS = 2000L;
     private boolean restoreSlotNextTick = false;
     private static final double REACH_DISTANCE_SQUARED = 20.25;
     private static final double ATTACK_REACH = 4.5;
@@ -47,47 +47,47 @@ public class AutoCrystal extends Module {
         this.addSetting(this.blockOnShield);
         this.addSetting(this.swapBackToSword);
         this.addSetting(this.swapBackToTotem);
-        this.addSetting(this.debugGates);
+    }
+
+    @Override
+    public void onDisable() {
+        this.restoreSlotNextTick = false;
+        this.restoreTo = -1;
     }
 
     @Override
     public void onTick() {
         if (this.mc.field_1724 != null && this.mc.field_1687 != null && this.mc.field_1761 != null) {
-            // Remember the hotbar slot the user was holding so the swap-to-crystal
-            // sequence can put them back on it. A totem counts the same as a sword
-            // here: right-clicking a crystal down while holding one should hand the
-            // totem back afterwards, not strand you on an empty hand or on whatever
-            // sword you happened to hold several seconds ago.
+            // Remember the sword or totem in hand, so placing a crystal can put
+            // it back. Only a recent one counts: going back to a sword held
+            // several seconds ago, or to a slot that holds something else now,
+            // would hand the player the wrong item mid-fight.
             // No SwordItem class in 1.21.11, match on the item's registry name.
-            this.dbgLoopEntered = false;
-            this.dbgSwapFired = false;
-            this.dbgPlaceFired = false;
-            this.dbgBreakFired = false;
-
             class_1799 heldStack = this.mc.field_1724.method_6047();
-            if ((this.swapBackToSword.isEnabled() && isSword(heldStack))
-                    || (this.swapBackToTotem.isEnabled() && isTotem(heldStack))) {
+            if (this.isRestorable(heldStack)) {
                 this.lastRestoreSlot = this.mc.field_1724.method_31548().method_67532();
+                this.lastRestoreSeenAt = System.currentTimeMillis();
             }
 
             // Deferred restore fires the tick after a crystal placement, once
             // MC's use-key handler has actually consumed the placement.
             if (this.restoreSlotNextTick) {
                 this.restoreSlotNextTick = false;
-                if (this.lastRestoreSlot != -1) {
-                    this.mc.field_1724.method_31548().method_61496(this.lastRestoreSlot);
+                int slot = this.restoreTo;
+                this.restoreTo = -1;
+                if (slot != -1 && this.isRestorable(this.mc.field_1724.method_31548().method_5438(slot))) {
+                    this.mc.field_1724.method_31548().method_61496(slot);
                 }
             }
 
             if ((!this.onlyOnRightClick.isEnabled() || this.mc.field_1690.field_1904.method_1434())
                 && System.currentTimeMillis() - this.lastActionTime >= this.delay.getValue()) {
-                this.dbgLoopEntered = true;
                 class_1511 crystalToBreak = this.findCrystalToBreak();
                 if (crystalToBreak != null) {
-                    this.dbgBreakFired = true;
                     this.performBreakAction(crystalToBreak);
                 } else {
                     class_239 target = this.mc.field_1765;
+                    int swappedFrom = -1;
                     if (this.swapToCrystal.isEnabled()
                         && !(this.blockOnShield.isEnabled() && this.holdingShield())
                         && this.mc.field_1690.field_1904.method_1434()
@@ -96,7 +96,7 @@ public class AutoCrystal extends Module {
                         && !isCrystal(this.mc.field_1724.method_6047())) {
                         int crystalSlot = this.findCrystalInHotbar();
                         if (crystalSlot != -1) {
-                            this.dbgSwapFired = true;
+                            swappedFrom = this.mc.field_1724.method_31548().method_67532();
                             this.mc.field_1724.method_31548().method_61496(crystalSlot);
                         }
                     }
@@ -106,59 +106,32 @@ public class AutoCrystal extends Module {
                         && this.mc.field_1724.method_5707(hitx.method_17777().method_46558()) <= 20.25
                         && this.isValidCrystalBase(this.mc.field_1687.method_8320(hitx.method_17777()).method_26204())
                         && this.mc.field_1687.method_8320(hitx.method_17777().method_10084()).method_26215()) {
-                        this.dbgPlaceFired = true;
+                        this.restoreTo = this.restoreSlotAfterPlacing(swappedFrom);
                         this.performPlaceAction(hitx);
                     }
                 }
             }
-
-            this.reportGates();
         }
     }
 
     /**
-     * Temporary diagnostic. Reports both the gate states and which actions
-     * actually fired, at most once a second and only while Debug Gates is on.
+     * Where to go back to once the crystal is down: the slot we just swapped
+     * away from if it holds a sword or totem, otherwise a sword or totem held
+     * in the last couple of seconds (the player scrolled to the crystal
+     * themselves), otherwise nowhere.
      */
-    private void reportGates() {
-        if (!this.debugGates.isEnabled()) {
-            return;
+    private int restoreSlotAfterPlacing(int swappedFrom) {
+        if (swappedFrom != -1) {
+            return this.isRestorable(this.mc.field_1724.method_31548().method_5438(swappedFrom)) ? swappedFrom : -1;
         }
-        long now = System.currentTimeMillis();
-        if (now - this.lastDebugAt < 1000L) {
-            return;
+        if (this.lastRestoreSlot != -1 && System.currentTimeMillis() - this.lastRestoreSeenAt <= RESTORE_MEMORY_MS) {
+            return this.lastRestoreSlot;
         }
-        this.lastDebugAt = now;
+        return -1;
+    }
 
-        class_1799 held = this.mc.field_1724.method_6047();
-        class_239 target = this.mc.field_1765;
-        String baseBlock = "n/a";
-        boolean validBase = false;
-        boolean airAbove = false;
-        if (target instanceof class_3965 bh) {
-            class_2248 b = this.mc.field_1687.method_8320(bh.method_17777()).method_26204();
-            baseBlock = String.valueOf(b);
-            validBase = this.isValidCrystalBase(b);
-            airAbove = this.mc.field_1687.method_8320(bh.method_17777().method_10084()).method_26215();
-        }
-
-        System.out.println("[AutoCrystal] held=" + held.method_7909()
-                + " slot=" + this.mc.field_1724.method_31548().method_67532()
-                + " useHeld=" + this.mc.field_1690.field_1904.method_1434()
-                + " useCooldown=" + this.mc.field_1771
-                + " loopEntered=" + this.dbgLoopEntered
-                + " blockHit=" + (target instanceof class_3965)
-                + " entityHit=" + (target instanceof class_3966)
-                + " base=" + baseBlock
-                + " validBase=" + validBase
-                + " airAbove=" + airAbove
-                + " isCrystalHeld=" + isCrystal(held)
-                + " crystalSlot=" + this.findCrystalInHotbar()
-                + " breakTarget=" + (this.findCrystalToBreak() != null)
-                + " | FIRED swap=" + this.dbgSwapFired
-                + " place=" + this.dbgPlaceFired
-                + " break=" + this.dbgBreakFired
-                + " restoreSlot=" + this.lastRestoreSlot);
+    private boolean isRestorable(class_1799 stack) {
+        return (this.swapBackToSword.isEnabled() && isSword(stack)) || (this.swapBackToTotem.isEnabled() && isTotem(stack));
     }
 
     private boolean holdingShield() {
@@ -185,13 +158,19 @@ public class AutoCrystal extends Module {
         return stack.method_7909().toString().toLowerCase().contains("sword");
     }
 
+    /**
+     * SimClick presses attack, so the hit goes through Minecraft's own input
+     * handling. Off, it attacks the crystal directly. Either way only the
+     * crystal under the crosshair: hitting one the player is not looking at
+     * is what a hitbox check flags.
+     */
     private void performBreakAction(class_1511 crystal) {
         if (this.simClick.isEnabled()) {
             KeyBindingAccessor attackKey = (KeyBindingAccessor)this.mc.field_1690.field_1886;
             attackKey.setTimesPressed(attackKey.getTimesPressed() + 1);
         } else {
-            KeyBindingAccessor attackKey = (KeyBindingAccessor)this.mc.field_1690.field_1886;
-            attackKey.setTimesPressed(attackKey.getTimesPressed() + 1);
+            this.mc.field_1761.method_2918(this.mc.field_1724, crystal);
+            this.mc.field_1724.method_6104(class_1268.field_5808);
         }
 
         this.lastActionTime = System.currentTimeMillis();
@@ -201,9 +180,8 @@ public class AutoCrystal extends Module {
         if (this.simClick.isEnabled()) {
             KeyBindingAccessor useKey = (KeyBindingAccessor)this.mc.field_1690.field_1904;
             useKey.setTimesPressed(useKey.getTimesPressed() + 1);
-        } else {
-            KeyBindingAccessor useKey = (KeyBindingAccessor)this.mc.field_1690.field_1904;
-            useKey.setTimesPressed(useKey.getTimesPressed() + 1);
+        } else if (this.mc.field_1761.method_2896(this.mc.field_1724, class_1268.field_5808, hitResult).method_23665()) {
+            this.mc.field_1724.method_6104(class_1268.field_5808);
         }
 
         this.lastActionTime = System.currentTimeMillis();
@@ -211,21 +189,12 @@ public class AutoCrystal extends Module {
     }
 
     private class_1511 findCrystalToBreak() {
-        if (this.simClick.isEnabled()) {
-            return this.mc.field_1765 instanceof class_3966 ehr
-                    && ehr.method_17782() instanceof class_1511 crystal
-                    && this.mc.field_1724.method_5739(crystal) <= 4.5
-                ? crystal
-                : null;
-        } else {
-            for (class_1297 entity : this.mc.field_1687.method_18112()) {
-                if (entity instanceof class_1511 crystal && this.mc.field_1724.method_6057(entity) && this.mc.field_1724.method_5739(entity) < 4.5) {
-                    return crystal;
-                }
-            }
-
-            return null;
-        }
+        return this.mc.field_1765 instanceof class_3966 ehr
+                && ehr.method_17782() instanceof class_1511 crystal
+                && crystal.method_5805()
+                && this.mc.field_1724.method_5739(crystal) <= ATTACK_REACH
+            ? crystal
+            : null;
     }
 
     private int findCrystalInHotbar() {
